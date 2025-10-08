@@ -1,0 +1,245 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Phaser Week Game</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    html,body{height:100%;margin:0;background:#111;color:#eee;font-family:system-ui,Segoe UI,Roboto,Arial}
+    #hud{position:fixed;left:8px;top:8px;z-index:2}
+    #hud .line{margin:.2rem 0}
+    #help{position:fixed;right:8px;top:8px;opacity:.9;text-align:right}
+    a{color:#9fe}
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.70.0/dist/phaser.min.js"></script>
+</head>
+<body>
+  <div id="hud">
+    <div class="line">Score: <span id="score">0</span></div>
+    <div class="line">Lives: <span id="lives">3</span></div>
+  </div>
+  <div id="help">
+    <div>Move: ← → or A/D</div>
+    <div>Jump: Space / W / ↑</div>
+    <div>Shoot: X or Left-Click</div>
+    <div>Goal: 20 points</div>
+  </div>
+
+  <script>
+  class MainScene extends Phaser.Scene {
+    constructor(){ super('main'); }
+
+    preload(){
+      // Create simple textures via Graphics (no external assets)
+      const g = this.make.graphics({x:0, y:0, add:false});
+
+      // Player (blue square)
+      g.fillStyle(0x3aa0ff, 1).fillRoundedRect(0,0,28,30,5);
+      g.generateTexture('player', 28, 30); g.clear();
+
+      // Enemy (red)
+      g.fillStyle(0xff4d4f, 1).fillRoundedRect(0,0,28,26,4);
+      g.lineStyle(2, 0x8b0000, 1).strokeRoundedRect(0,0,28,26,4);
+      g.generateTexture('enemy', 28, 26); g.clear();
+
+      // Bullet (white)
+      g.fillStyle(0xffffff, 1).fillCircle(4,4,4);
+      g.generateTexture('bullet', 8, 8); g.clear();
+
+      // Platform (grey)
+      g.fillStyle(0x888888,1).fillRect(0,0,64,16);
+      g.generateTexture('platform', 64, 16); g.clear();
+
+      // Coin (gold)
+      g.fillStyle(0xf5c542,1).fillCircle(7,7,7);
+      g.lineStyle(2,0x996c00,1).strokeCircle(7,7,7);
+      g.generateTexture('coin',14,14); g.clear();
+
+      // Gem (cyan)
+      g.fillStyle(0x62e5ff,1).fillPolygon([7,0, 14,7, 7,14, 0,7]);
+      g.lineStyle(2,0x146b7a,1).strokePolygon([7,0, 14,7, 7,14, 0,7]);
+      g.generateTexture('gem',14,14); g.clear();
+    }
+
+    create(){
+      this.score = 0;
+      this.lives = 3;
+      this.goal = 20;
+
+      const w = 900, h = 560;
+      this.cameras.main.setBackgroundColor('#1b1b1b');
+
+      // Physics world & static platforms
+      this.physics.world.setBounds(0,0,w,h);
+      const platforms = this.physics.add.staticGroup();
+      const addPlat = (x,y,scaleX=1)=>platforms.create(x,y,'platform').setScale(scaleX,1).refreshBody();
+
+      // Floor and a few ledges
+      addPlat(w/2, h-12, 13);
+      addPlat(140, 420, 2.5);
+      addPlat(720, 390, 3.5);
+      addPlat(460, 300, 2.8);
+      addPlat(180, 220, 2);
+      addPlat(740, 210, 2.2);
+
+      // Player
+      this.player = this.physics.add.sprite(80, h-100, 'player').setCollideWorldBounds(true);
+      this.player.body.setSize(20,28).setOffset(4,2);
+      this.player.setBounce(0.05);
+      this.physics.add.collider(this.player, platforms);
+
+      // Controls
+      this.cursors = this.input.keyboard.createCursorKeys();
+      this.keys = this.input.keyboard.addKeys('W,A,S,D,X');
+
+      // Bullets
+      this.bullets = this.physics.add.group({ classType: Phaser.Physics.Arcade.Image, maxSize: 12, runChildUpdate: true });
+      this.time.addEvent({ delay: 100, loop: true, callback: ()=>this.bullets.children.iterate(b=>{ if(b && b.active && (b.x<-20 || b.x>w+20)) b.destroy(); }) });
+      this.lastShot = 0;
+      this.input.on('pointerdown', ()=>this.shoot());
+
+      // Enemies (patrol)
+      this.enemies = this.physics.add.group();
+      const spawnEnemy = (x,y,range=120,speed=60)=>{
+        const e = this.enemies.create(x,y,'enemy').setCollideWorldBounds(true);
+        e.body.setSize(24,20).setOffset(2,3);
+        e.setBounce(0);
+        e.setVelocityX(speed);
+        e.patrol = { left:x-range, right:x+range, speed };
+      };
+      spawnEnemy(260, 382, 120, 60);
+      spawnEnemy(760, 360, 180, 70);
+      spawnEnemy(470, 272, 140, 50);
+      spawnEnemy(740, 182, 120, 55);
+      this.physics.add.collider(this.enemies, platforms);
+
+      // Collectibles (coins = 1 point, gems = 5)
+      this.collectibles = this.physics.add.group();
+      const addCoin = (x,y,val,tex)=>{ const c=this.collectibles.create(x,y,tex).setBounceY(0.2).setData('value',val); c.body.setAllowGravity(false); this.tweens.add({targets:c,y:'-=10',yoyo:true,repeat:-1,duration:1000}); };
+      // scatter a few
+      [
+        [140,390,1,'coin'], [220,390,5,'gem'], [320,272,1,'coin'], [520,272,5,'gem'],
+        [720,360,1,'coin'], [800,360,5,'gem'], [180,190,5,'gem'], [740,180,1,'coin']
+      ].forEach(([x,y,v,t])=>addCoin(x,y,v,t));
+
+      // Physics interactions
+      this.physics.add.overlap(this.player, this.collectibles, this.collect, null, this);
+      this.physics.add.overlap(this.bullets, this.enemies, this.bulletHit, null, this);
+      this.physics.add.collider(this.player, this.enemies, this.playerHit, null, this);
+
+      // HUD updates
+      this.$score = document.getElementById('score');
+      this.$lives = document.getElementById('lives');
+      this.updateHud();
+    }
+
+    update(time){
+      // Player movement
+      const speed = 160;
+      const onGround = this.player.body.blocked.down;
+
+      const left  = this.cursors.left.isDown || this.keys.A.isDown;
+      const right = this.cursors.right.isDown || this.keys.D.isDown;
+
+      if(left){ this.player.setVelocityX(-speed); this.player.setFlipX(true); }
+      else if(right){ this.player.setVelocityX(speed); this.player.setFlipX(false); }
+      else { this.player.setVelocityX(0); }
+
+      const jump = Phaser.Input.Keyboard.JustDown(this.cursors.up) || Phaser.Input.Keyboard.JustDown(this.keys.W) || Phaser.Input.Keyboard.JustDown(this.cursors.space);
+      if(jump && onGround){ this.player.setVelocityY(-300); }
+
+      // Shooting cadence
+      if((this.keys.X.isDown) && time > this.lastShot + 220){ this.shoot(); this.lastShot = time; }
+
+      // Enemy patrol AI
+      this.enemies.children.iterate(e=>{
+        if(!e) return;
+        const p=e.patrol;
+        if(e.x <= p.left){ e.setVelocityX(p.speed); e.setFlipX(false); }
+        if(e.x >= p.right){ e.setVelocityX(-p.speed); e.setFlipX(true); }
+      });
+    }
+
+    shoot(){
+      const b = this.bullets.get(this.player.x, this.player.y, 'bullet');
+      if(!b) return;
+      b.setActive(true).setVisible(true);
+      b.body.setAllowGravity(false);
+      b.setDepth(1);
+      const dir = this.player.flipX ? -1 : 1;
+      b.setVelocityX(420 * dir);
+      b.x += dir*16;
+    }
+
+    collect(player, item){
+      this.score += item.getData('value') || 1;
+      item.destroy();
+      this.updateHud();
+      if(this.score >= this.goal) this.win();
+    }
+
+    bulletHit(bullet, enemy){
+      bullet.destroy();
+      enemy.disableBody(true, true);
+      this.score += 2; // reward for defeating enemy
+      this.updateHud();
+      if(this.score >= this.goal) this.win();
+    }
+
+    playerHit(player, enemy){
+      // small invulnerability knockback
+      if(!player.active) return;
+      this.cameras.main.shake(120, 0.004);
+      this.lives -= 1;
+      this.updateHud();
+      player.setVelocityY(-200);
+      player.setX(player.x + (player.x < enemy.x ? -40 : 40));
+      if(this.lives <= 0) this.gameOver();
+    }
+
+    updateHud(){
+      this.$score.textContent = this.score;
+      this.$lives.textContent = this.lives;
+    }
+
+    gameOver(){
+      this.player.setTint(0xff4d4f).setVelocity(0,0);
+      this.player.body.enable = false;
+      this.time.delayedCall(800, ()=> {
+        this.scene.start('end', { win:false, score:this.score });
+      });
+    }
+
+    win(){
+      this.player.body.enable = false;
+      this.time.delayedCall(400, ()=> {
+        this.scene.start('end', { win:true, score:this.score });
+      });
+    }
+  }
+
+  class EndScene extends Phaser.Scene {
+    constructor(){ super('end'); }
+    init(data){ this.win = data.win; this.score = data.score || 0; }
+    create(){
+      const { width:w, height:h } = this.scale;
+      this.cameras.main.setBackgroundColor('#0f0f0f');
+      this.add.text(w/2, h/2-40, this.win ? 'YOU WIN!' : 'GAME OVER', { fontSize:'44px', fontFamily:'monospace', color:this.win?'#7CFC00':'#ff6961' }).setOrigin(0.5);
+      this.add.text(w/2, h/2+4, `Score: ${this.score}`, { fontSize:'22px', color:'#ddd' }).setOrigin(0.5);
+      const t = this.add.text(w/2, h/2+60, 'Press R to restart', { fontSize:'18px', color:'#9fe'}).setOrigin(0.5);
+      this.input.keyboard.once('keydown-R', ()=>this.scene.start('main'));
+      this.input.once('pointerdown', ()=>this.scene.start('main'));
+    }
+  }
+
+  const config = {
+    type: Phaser.AUTO,
+    width: 900,
+    height: 560,
+    physics: { default: 'arcade', arcade: { gravity: { y: 600 }, debug: false } },
+    scene: [MainScene, EndScene]
+  };
+  new Phaser.Game(config);
+  </script>
+</body>
+</html>
